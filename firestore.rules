@@ -1,0 +1,46 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function verified() { return signedIn() && request.auth.token.email_verified == true; }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    function isAdmin() {
+      return verified()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+    function validName(n) { return n is string && n.size() >= 2 && n.size() <= 50; }
+
+    match /users/{uid} {
+      // Всеки вижда само своя профил, админът – всички
+      allow read: if isOwner(uid) || isAdmin();
+
+      // При регистрация: само собствен документ, само тези полета, ролята е задължително 'user'
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['name', 'email', 'role', 'createdAt'])
+        && validName(request.resource.data.name)
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.role == 'user'
+        && request.resource.data.createdAt == request.time;
+
+      // Потребителят може да смени САМО името си (не и ролята)
+      allow update: if isOwner(uid) && verified()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+        && validName(request.resource.data.name);
+
+      allow delete: if false;
+
+      // Лог на входовете
+      match /logins/{logId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow create: if isOwner(uid) && verified()
+          && request.resource.data.keys().hasOnly(['userAgent', 'createdAt'])
+          && request.resource.data.createdAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    // Всичко останало е забранено
+    match /{document=**} { allow read, write: if false; }
+  }
+}
